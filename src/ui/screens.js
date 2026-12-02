@@ -13,9 +13,11 @@ export function roomStatus(room) {
 
 /** Decides which full-screen lock, if any, the current view should show. */
 export function chooseLock({ route, room, online, session, game, isAdmin, toPanel, onImprove }) {
-  const teacherOnPanel = isAdmin && route === "panel";
+  // The panel only shows a PIN field until the teacher signs in, so it must stay reachable,
+  // or a paused game could never be resumed from a new browser.
+  if (route === "panel") return null;
 
-  if (room.paused && !teacherOnPanel) {
+  if (room.paused) {
     return {
       kind: "paused",
       tone: "accent",
