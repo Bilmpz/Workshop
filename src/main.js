@@ -3,7 +3,7 @@ import { LEVEL_COUNT } from "./content/levels.js";
 import { GameView } from "./game/game-view.js";
 import { Session } from "./game/session.js";
 import { $ } from "./lib/dom.js";
-import { openStore } from "./net/store.js";
+import { BackendError, openBackend } from "./net/backend.js";
 import { LockScreen } from "./security/lock.js";
 import { trackPresence } from "./security/presence.js";
 import { Header } from "./ui/header.js";
@@ -15,22 +15,35 @@ import { Scoreboard } from "./ui/scoreboard.js";
 import { chooseLock } from "./ui/screens.js";
 
 const REFRESH_MS = 5000;
-const PRESENCE_CHECK_MS = 20000;
+const ROOM_SETTLE_MS = 400;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function connect(lock) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await openStore({ code: config.room, levelCount: LEVEL_COUNT });
+      return await openBackend({ code: config.room, levelCount: LEVEL_COUNT });
     } catch (error) {
       console.warn(error);
+      if (error instanceof BackendError && error.code === "client-outdated") {
+        lock.show({
+          kind: "connecting",
+          title: "Ny version",
+          text: "Henter den nyeste version af spillet …",
+        });
+        await wait(1500);
+        location.reload();
+        return new Promise(() => {});
+      }
+      const updating = error instanceof BackendError && error.code === "outdated";
       lock.show({
         kind: "connecting",
-        title: "Ingen forbindelse",
-        text: "Kunne ikke kontakte spillet. Prøver igen …",
+        title: updating ? "Spillet opdateres" : "Ingen forbindelse",
+        text: updating
+          ? "Databasen er ved at blive opdateret. Prøver igen …"
+          : "Kunne ikke kontakte spillet. Prøver igen …",
       });
-      await wait(Math.min(10000, 2000 * attempt));
+      await wait(Math.min(15000, 2000 * attempt));
     }
   }
 }
@@ -42,27 +55,29 @@ async function main() {
   let session = null;
   const lock = new LockScreen({ onTamper: () => session?.flag("lock") });
   lock.show({ kind: "connecting", title: "Forbinder", text: "Henter spillet …" });
-  const store = await connect(lock);
+  const backend = await connect(lock);
   lock.hide();
 
   let route = currentRoute();
   let roomKey = "";
+  let roomTimer = null;
 
-  session = new Session({ store, onChange: (reason) => onSessionChange(reason) });
+  session = new Session({ backend, onChange: (reason) => onSessionChange(reason) });
   const game = new GameView({
     session,
     isHardLocked: () => lock.hard,
-    getRoom: () => store.state.room,
+    getRoom: () => backend.state.room,
     onChange: () => update(),
   });
   const header = new Header({ session });
   const login = new LoginForm({ session });
   const scoreboard = new Scoreboard({ getPlayerId: () => session.player?.id });
-  const panel = new Panel({ store, onChange: () => update() });
+  const panel = new Panel({ backend, onChange: () => update() });
 
   function onSessionChange(reason) {
-    if (reason === "clock" || reason === "storage") {
-      header.tick();
+    if (reason === "state") {
+      header.render();
+      if (route === "spil") game.sync();
       update();
       return;
     }
@@ -74,25 +89,19 @@ async function main() {
 
   function render() {
     route = currentRoute();
-    store.watchBoard(route === "scoreboard" || route === "panel");
+    backend.watchBoard(route === "scoreboard" || route === "panel");
     const showLogin = route === "spil" && !session.signedIn;
     $("#login").hidden = !showLogin;
     $("#app").hidden = showLogin;
     if (showLogin) login.focus();
     else showRoute(route);
-    if (route === "spil" && session.signedIn) {
-      if (session.holding) game.enter();
-      else session.claim().then((held) => held && render());
-    }
+    if (route === "spil" && session.ready) game.enter();
+    header.render();
     update();
   }
 
-  async function takeOver() {
-    if (await session.claim({ steal: true })) render();
-  }
-
   function update() {
-    const { state } = store;
+    const { state } = backend;
     const spec = chooseLock({
       route,
       room: state.room,
@@ -102,21 +111,21 @@ async function main() {
       isAdmin: panel.isAdmin,
       toPanel: () => navigate("panel"),
       onImprove: () => game.startImproving(),
-      onTakeOver: takeOver,
     });
     if (spec) lock.show(spec);
     else lock.hide();
     game.setFrozen(lock.hard);
-    header.render();
     if (route === "scoreboard") scoreboard.render(state);
     if (route === "panel") panel.render(state);
   }
 
-  store.subscribe((state) => {
+  backend.subscribe((state) => {
     const key = JSON.stringify(state.room);
     if (key !== roomKey) {
       roomKey = key;
-      session.applyRoom(state.room);
+      // The database starts and stops the clock when the room changes; fetch the result.
+      clearTimeout(roomTimer);
+      roomTimer = setTimeout(() => session.refresh(), ROOM_SETTLE_MS + Math.random() * 600);
       if (route === "spil") game.onRoomChange();
     }
     update();
@@ -131,16 +140,16 @@ async function main() {
   window.addEventListener("hashchange", render);
   window.addEventListener("storage", (event) => session.onStorage(event.key));
   window.addEventListener("resize", () => {
-    if (route === "scoreboard") scoreboard.render(store.state);
+    if (route === "scoreboard") scoreboard.render(backend.state);
   });
   document.fonts?.ready.then(() => game.mapView.readTheme());
   setInterval(() => header.tick(), 1000);
-  setInterval(() => session.checkStillPlaying(), PRESENCE_CHECK_MS);
   setInterval(() => {
     if (route !== "spil") update();
   }, REFRESH_MS);
 
   render();
+  while (session.signedIn && !(await session.refresh())) await wait(3000);
 }
 
 main();

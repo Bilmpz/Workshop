@@ -1,317 +1,212 @@
 import { LEVEL_COUNT } from "../content/levels.js";
 import { localStore } from "../lib/storage.js";
-import { uuid } from "../lib/random.js";
-import { isRoomActive } from "../net/room.js";
-import { isSealed, seal } from "../security/seal.js";
-import { RECORD_VERSION, signRow } from "../security/record.js";
-import { Progress } from "./progress.js";
+import { BackendError } from "../net/backend.js";
+import { PlayerState } from "./player-state.js";
 
 export const NAME_PATTERN = /^[\p{L} .'-]+$/u;
-const HEARTBEAT_MS = 60000;
 
-const levelNumbers = (map) =>
-  Object.keys(map)
-    .filter((key) => map[key])
-    .map((key) => Number(key) + 1)
-    .sort((a, b) => a - b);
+const PLAYER_KEY = "route-eu.v2.player";
+const REFRESH_MS = 30000;
 
-/** The signed-in player: identity, progress, the active-time clock and syncing to the store. */
+const PROBLEMS = {
+  network: "Kunne ikke kontakte spillet. Tjek forbindelsen, og prøv igen.",
+  paused: "Spillet er sat på pause.",
+  ended: "Spillet er slut.",
+  not_started: "Spillet er ikke startet endnu.",
+  locked: "Banen er ikke låst op endnu.",
+  slow_down: "Vent et øjeblik, før du prøver igen.",
+  ticket: "Kørslen tog for lang tid. Prøv igen.",
+  too_large: "Koden er for lang.",
+  too_early: "Du kan først springe over efter 4 forsøg.",
+  already_passed: "Banen er allerede klaret.",
+  last_level: "Den sidste bane kan ikke springes over.",
+};
+
+const JOIN_PROBLEMS = {
+  name_taken: (name) => `Navnet ${name} er allerede taget. Tilføj fx første bogstav i dit efternavn.`,
+  name_short: () => "Skriv dit navn (mindst 2 bogstaver).",
+  name_long: () => "Dit navn må højst være 20 tegn.",
+  name_chars: () => "Brug kun bogstaver i dit navn.",
+  ended: () => "Spillet er slut. Der kan ikke komme nye spillere ind.",
+  full: () => "Spillet er fuldt.",
+  slow_down: () => "Mange logger ind lige nu. Prøv igen om et øjeblik.",
+};
+
+export const describeProblem = (error) => PROBLEMS[error?.code] ?? "Noget gik galt. Prøv igen.";
+
+/**
+ * The signed-in player. The database owns the progress; this keeps the player's key, the
+ * latest copy of their row and the code they are writing.
+ */
 export class Session {
-  constructor({ store, onChange }) {
-    this.store = store;
-    this.namespace = `route-eu.v1.${store.mode}`;
+  constructor({ backend, onChange }) {
+    this.backend = backend;
     this.onChange = onChange;
-    this.room = store.state.room;
     this.player = null;
-    this.progress = null;
-    this.lastResult = null;
-    this.heartbeat = null;
-    this.syncQueued = false;
-    this.syncChain = Promise.resolve();
-    this.needsInsert = false;
-    this.holding = false;
+    this.state = null;
+    this.hints = new Map();
+    this.refreshing = null;
     this.restore();
+    setInterval(() => this.refresh(), REFRESH_MS);
   }
 
-  get playerKey() {
-    return `${this.namespace}.player`;
-  }
-
+  /** A player is stored in this browser. */
   get signedIn() {
-    return Boolean(this.player && this.progress);
+    return Boolean(this.player);
+  }
+
+  /** The player's row has been loaded from the database. */
+  get ready() {
+    return Boolean(this.player && this.state);
   }
 
   get clockRunning() {
-    return Boolean(this.progress?.clock.running);
+    return Boolean(this.state?.clockRunning);
   }
 
-  get lockName() {
-    return `${this.namespace}.player-tab`;
+  clockMs() {
+    return this.state ? this.state.clockAt(this.backend.now()) : 0;
   }
 
-  /**
-   * Only one tab per browser may act as the player. The others only read, so two copies of the
-   * progress can never overwrite each other. `steal` moves the player to this tab.
-   */
-  claim({ steal = false } = {}) {
-    if (this.holding) return Promise.resolve(true);
-    if (!navigator.locks) {
-      this.holding = true;
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      navigator.locks
-        .request(this.lockName, steal ? { steal: true } : { ifAvailable: true }, (lock) => {
-          if (!lock) {
-            resolve(false);
-            return null;
-          }
-          this.holding = true;
-          this.restore();
-          if (this.progress?.clock.running) this.startHeartbeat();
-          this.applyRoom(this.room);
-          resolve(true);
-          return new Promise(() => {});
-        })
-        .catch(() => {
-          this.holding = false;
-          this.stopHeartbeat();
-          this.onChange?.("lost-tab");
-        });
-    });
-  }
-
-  /** Another tab changed the stored player or progress. */
-  onStorage(key) {
-    if (key !== this.playerKey && !key?.startsWith(`${this.namespace}.progress.`)) return;
-    if (key === this.playerKey && this.player && !localStore.get(this.playerKey)) {
-      this.clear();
-      this.onChange?.("logout");
-      return;
-    }
-    if (!this.holding) {
-      this.restore();
-      this.onChange?.("storage");
-    }
+  get codeKey() {
+    return `route-eu.v2.code.${this.player?.id}`;
   }
 
   restore() {
-    const stored = localStore.get(this.playerKey);
-    const valid = stored?.data && isSealed(stored.data, stored.sig) && stored.data.code === this.store.code;
-    if (!valid) {
-      this.player = null;
-      this.progress = null;
+    const stored = localStore.get(PLAYER_KEY);
+    const valid = stored?.id && stored?.token && stored?.session === this.backend.code;
+    if (valid && stored.id === this.player?.id) return;
+    this.player = valid ? stored : null;
+    this.state = null;
+    this.hints.clear();
+  }
+
+  /** Another tab signed in or out. */
+  onStorage(key) {
+    if (key !== PLAYER_KEY && key !== null) return;
+    const before = this.player?.id;
+    this.restore();
+    if (this.player?.id === before) return;
+    if (!this.player) {
+      this.onChange?.("logout");
       return;
     }
-    this.player = stored.data;
-    const { progress, tampered } = Progress.load(this.namespace, this.player.id);
-    this.progress = progress;
-    if (tampered && this.holding) progress.save(this.namespace);
+    this.refresh().then(() => this.onChange?.("login"));
+  }
+
+  apply(row) {
+    if (!row || (this.player && row.id !== this.player.id)) return;
+    this.state = new PlayerState(row, LEVEL_COUNT);
+    this.onChange?.("state");
+  }
+
+  /** Loads the player's row. Returns false when the connection failed. */
+  refresh() {
+    if (!this.player) return Promise.resolve(true);
+    this.refreshing ??= this.request(() => this.backend.playerState(this.player))
+      .then((result) => {
+        if (result.data) this.apply(result.data);
+        return !result.error || result.gone;
+      })
+      .finally(() => {
+        this.refreshing = null;
+      });
+    return this.refreshing;
+  }
+
+  async request(work) {
+    try {
+      return { data: await work() };
+    } catch (error) {
+      if (!(error instanceof BackendError)) throw error;
+      if (error.code === "unknown_player") {
+        await this.lost();
+        return { error, gone: true };
+      }
+      return { error, message: describeProblem(error) };
+    }
+  }
+
+  /** The database no longer knows the player: the teacher removed them or reset the round. */
+  async lost() {
+    if (!this.player) return;
+    const room = await this.backend.fetchRoom().catch(() => this.backend.state.room);
+    this.logout(room.unlocked === 0 ? "reset" : "removed");
   }
 
   async login(rawName) {
     const name = rawName.trim().replace(/\s+/g, " ");
-    if (name.length < 2) return { error: "Skriv dit navn (mindst 2 bogstaver)." };
-    if (name.length > 20) return { error: "Dit navn må højst være 20 tegn." };
-    if (!NAME_PATTERN.test(name)) return { error: "Brug kun bogstaver i dit navn." };
-
-    let taken = [];
+    if (name.length < 2) return { error: JOIN_PROBLEMS.name_short() };
+    if (name.length > 20) return { error: JOIN_PROBLEMS.name_long() };
+    if (!NAME_PATTERN.test(name)) return { error: JOIN_PROBLEMS.name_chars() };
     try {
-      taken = await this.store.listNames();
-    } catch {
-      return { error: "Kunne ikke kontakte spillet. Prøv igen om lidt." };
+      const { token, state } = await this.backend.join(name);
+      this.player = { id: state.id, name: state.name, token, session: this.backend.code };
+      localStore.set(PLAYER_KEY, this.player);
+      this.hints.clear();
+      this.state = new PlayerState(state, LEVEL_COUNT);
+      this.onChange?.("login");
+      return { ok: true };
+    } catch (error) {
+      if (!(error instanceof BackendError)) throw error;
+      return { error: JOIN_PROBLEMS[error.code]?.(name) ?? describeProblem(error) };
     }
-    if (taken.some((other) => String(other).toLowerCase() === name.toLowerCase())) {
-      return { error: `Navnet ${name} er allerede taget. Tilføj fx første bogstav i dit efternavn.` };
-    }
-
-    if (!(await this.claim()))
-      return { error: "Spillet er åbent i en anden fane. Luk den, eller spil derfra." };
-    this.player = { id: uuid(), name, code: this.store.code, joined: new Date().toISOString() };
-    localStore.set(this.playerKey, { data: this.player, sig: seal(this.player) });
-    this.progress = new Progress(this.player.id, { round: this.room.round });
-    this.needsInsert = true;
-    this.lastResult = null;
-    this.save();
-    this.updateClock();
-    await this.sync();
-    this.sendEvent("join");
-    this.onChange?.("login");
-    return { ok: true };
   }
 
   logout(reason = "logout") {
-    if (this.player) Progress.remove(this.namespace, this.player.id);
-    localStore.remove(this.playerKey);
-    this.clear();
+    if (this.player) localStore.remove(this.codeKey);
+    localStore.remove(PLAYER_KEY);
+    this.player = null;
+    this.state = null;
+    this.hints.clear();
     this.onChange?.(reason);
   }
 
-  clear() {
-    this.stopHeartbeat();
-    this.player = null;
-    this.progress = null;
+  async ticket(index) {
+    const result = await this.request(() => this.backend.ticket(this.player, index + 1));
+    if (result.data) this.apply(result.data.state);
+    return result;
   }
 
-  /** Follows room changes: new rounds sign the player out, the clock starts and stops. */
-  applyRoom(room) {
-    this.room = room;
-    if (!this.holding || !this.signedIn || !room.known) return;
-    const progress = this.progress;
-    if (progress.round && progress.round !== room.round) {
-      this.logout(room.round ? "new-round" : "reset");
-      return;
-    }
-    if (!progress.round && room.round) {
-      progress.round = room.round;
-      this.save();
-      this.sync();
-    }
-    this.updateClock();
+  async submit(ticket, source, traces) {
+    const result = await this.request(() => this.backend.submit(this.player, ticket, source, traces));
+    if (result.data) this.apply(result.data.state);
+    return result;
   }
 
-  updateClock(now = Date.now()) {
-    if (!this.holding || !this.signedIn) return;
-    const shouldRun = isRoomActive(this.room) && this.progress.hasOpenWork(this.room.unlocked, LEVEL_COUNT);
-    const { clock } = this.progress;
-    if (shouldRun === clock.running) return;
-    if (shouldRun) {
-      clock.start(now);
-      this.startHeartbeat();
-    } else {
-      clock.stop(now);
-      this.stopHeartbeat();
-    }
-    this.save();
-    this.sync();
-    this.onChange?.("clock");
+  async skip(index) {
+    const result = await this.request(() => this.backend.skip(this.player, index + 1));
+    if (result.data) this.apply(result.data);
+    return result;
   }
 
-  startHeartbeat() {
-    this.heartbeat ??= setInterval(() => this.sync(), HEARTBEAT_MS);
+  /** The hint text for a level. Costs points the first time, so it is fetched only on request. */
+  async hint(index) {
+    if (this.hints.has(index)) return { data: this.hints.get(index) };
+    const result = await this.request(() => this.backend.hint(this.player, index + 1));
+    if (!result.data) return result;
+    this.hints.set(index, result.data.hint);
+    this.apply(result.data.state);
+    return { data: result.data.hint };
   }
 
-  stopHeartbeat() {
-    clearInterval(this.heartbeat);
-    this.heartbeat = null;
+  knownHint(index) {
+    return this.hints.get(index) ?? null;
   }
 
-  touch() {
-    if (this.progress) this.progress.lastActive = Date.now();
+  flag(kind, ms = 0) {
+    if (!this.player) return;
+    this.backend.flag(this.player, kind, ms).catch(() => {});
   }
 
-  save() {
-    if (this.holding) this.progress?.save(this.namespace);
+  code(index) {
+    return localStore.get(this.codeKey, {})[index] ?? null;
   }
 
-  flag(kind, awayMs = 0) {
-    if (!this.holding || !this.signedIn) return;
-    const { flags } = this.progress;
-    flags[kind] = (flags[kind] ?? 0) + 1;
-    if (kind === "away") flags.awayMs = (flags.awayMs ?? 0) + Math.round(awayMs);
-    this.save();
-    this.sync();
-  }
-
-  buildRow() {
-    const progress = this.progress;
-    const now = Date.now();
-    const lv = Object.fromEntries(
-      Object.entries(progress.best).map(([index, score]) => [String(Number(index) + 1), score]),
-    );
-    return signRow({
-      id: this.player.id,
-      session: this.player.code,
-      name: this.player.name,
-      level: progress.level + 1,
-      score: progress.total,
-      solved: progress.solvedCount,
-      attempts: progress.attempts[progress.level] ?? 0,
-      hints: progress.hintCount,
-      last_result: this.lastResult,
-      level_started_at: new Date(progress.started[progress.level] ?? now).toISOString(),
-      updated_at: new Date(progress.lastActive).toISOString(),
-      joined_at: this.player.joined,
-      best: {
-        v: RECORD_VERSION,
-        round: progress.round,
-        lv,
-        sk: levelNumbers(progress.skipped),
-        h: levelNumbers(progress.hints),
-        st: progress.scoreTime,
-        t: { ms: Math.round(progress.clock.elapsed(now)), run: progress.clock.running },
-        f: { ...progress.flags },
-      },
-    });
-  }
-
-  /**
-   * Queues a write of the player row. Calls in the same tick share one write and writes never
-   * overlap. Only a fresh login inserts the row; later writes update it, so a player the teacher
-   * removed is signed out instead of quietly coming back.
-   */
-  sync() {
-    if (!this.holding || !this.signedIn) return Promise.resolve();
-    if (this.syncQueued) return this.syncChain;
-    this.syncQueued = true;
-    this.syncChain = this.syncChain.then(async () => {
-      this.syncQueued = false;
-      if (!this.signedIn) return;
-      try {
-        const row = this.buildRow();
-        if (this.needsInsert) {
-          await this.store.insertPlayer(row);
-          this.needsInsert = false;
-        } else if (!(await this.store.updatePlayer(row))) {
-          this.logout("removed");
-          return;
-        }
-      } catch (error) {
-        console.warn("sync", error);
-      }
-    });
-    return this.syncChain;
-  }
-
-  /** Signs the player out if the teacher removed them while they were idle. */
-  async checkStillPlaying() {
-    if (!this.holding || !this.signedIn || this.needsInsert) return;
-    try {
-      if (!(await this.store.playerExists(this.player.id))) this.logout("removed");
-    } catch {
-      /* offline: the lock screen handles it */
-    }
-  }
-
-  sendEvent(kind, extra = {}) {
-    if (!this.holding || !this.signedIn) return;
-    this.store
-      .addEvent({
-        session: this.player.code,
-        player_id: this.player.id,
-        name: this.player.name,
-        kind,
-        created_at: new Date().toISOString(),
-        ...extra,
-      })
-      .catch(() => {});
-  }
-
-  /** Asks the server, not the local copy, whether the player may run code right now. */
-  async confirmCanRun(levelIndex) {
-    try {
-      const [room, exists] = await Promise.all([
-        this.store.fetchRoom(),
-        this.needsInsert ? Promise.resolve(true) : this.store.playerExists(this.player.id),
-      ]);
-      if (!exists) {
-        this.logout("removed");
-        return { ok: false };
-      }
-      if (!isRoomActive(room) || !this.progress?.canOpen(levelIndex, room.unlocked)) return { ok: false };
-      return { ok: true };
-    } catch {
-      return { ok: false, message: "Kunne ikke kontakte spillet. Tjek forbindelsen, og prøv igen." };
-    }
+  saveCode(index, source) {
+    if (!this.player) return;
+    const codes = localStore.get(this.codeKey, {});
+    codes[index] = source;
+    localStore.set(this.codeKey, codes);
   }
 }

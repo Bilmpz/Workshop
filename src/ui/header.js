@@ -20,10 +20,10 @@ export class Header {
       this.el.innerHTML = '<a class="btn primary sm" href="#spil">Log ind og spil</a>';
       return;
     }
-    const { player, progress } = session;
+    const { player, state } = session;
     this.el.innerHTML = String(
       html`<b>${player.name}</b>
-        <span class="pts">${progress.total} p</span>
+        <span class="pts">${state ? state.total : "–"} p</span>
         <span class="clock" title="Aktiv spilletid. Uret står stille under pause og mens du venter."></span>
         <button type="button" class="btn quiet sm" data-logout>
           ${this.confirming ? "Bekræft: log ud" : "Log ud"}
@@ -34,10 +34,9 @@ export class Header {
 
   tick() {
     const clock = this.el.querySelector(".clock");
-    if (!clock || !this.session.signedIn) return;
-    const { clock: timer } = this.session.progress;
-    clock.textContent = formatDuration(timer.elapsed());
-    clock.dataset.running = String(timer.running);
+    if (!clock || !this.session.ready) return;
+    clock.textContent = formatDuration(this.session.clockMs());
+    clock.dataset.running = String(this.session.clockRunning);
   }
 
   logout() {

@@ -27,7 +27,6 @@ const LEVEL_DATA = [
     par: 10,
     chips: [chip.forward, chip.right, chip.left],
     starter: "// Skriv én kommando pr. linje.\n",
-    hint: "6gVqGkEy2s3OSOJRS3kL/XiGlTkRrRIkeS9v6BWs+TtuI9zzMX9ks+Py2mA7ZwhDedXAm4GPCk3jDNrypOQ/faiHdgMtZrLngZv4GpQNDxlApJk6RzwMo+iM6c4N0Ol8P4hMwsIzb6SgxhGRaumwCvIoEpCEql8j1RW2",
     createMap: () => maps.firstTrip(),
     testMaps: () => [],
   },
@@ -46,7 +45,6 @@ const LEVEL_DATA = [
     par: 2,
     chips: [chip.forward, chip.for],
     starter: "// Brug en for-løkke.\n",
-    hint: "C42dSxS2Mu1TtprYb2QbrJFVXzJ5tMa54jBWZmaRNCroidzy4/Xp0Q8gTBoy3PmXtGKCBHb6N0Tp3WEfocMPdDMGtqlkWLfkJe2iUuIcHh3tvg==",
     createMap: () => maps.motorway(),
     testMaps: () => [],
   },
@@ -64,7 +62,6 @@ const LEVEL_DATA = [
     par: 2,
     chips: [chip.forward, ["iMål()", "iMål()"], chip.while],
     starter: "// Brug en while-løkke.\n",
-    hint: "u0oProiarDWqoatCMdg3GzT/y8chUoz5+kk0O4K+oBk73r/CJnpXc7Qs51DDfCnOovsKsPWawkGWw4cCOOPylz1cqWO8c4wIGQ==",
     random: true,
     createMap: () => maps.roadworks(randomInt(4, 11)),
     testMaps: () => [4, 7, 11].map(maps.roadworks),
@@ -84,7 +81,6 @@ const LEVEL_DATA = [
     par: 4,
     chips: [chip.forward, chip.right, ["vægForan()", "vægForan()"], chip.while, chip.if],
     starter: "// Brug if inde i en løkke.\n",
-    hint: "1aotvpXzcHaNfyg4qxncFh+bieQA13K/u4DaVEz+lH1gamEMO9ByivNYv3TA+IRbxOrwG+372g==",
     random: true,
     createMap: () => maps.brennerPass(pick(maps.SPIRALS)),
     testMaps: () => maps.SPIRALS.map(maps.brennerPass),
@@ -113,7 +109,6 @@ const LEVEL_DATA = [
       chip.ifElse,
     ],
     starter: "// Brug if og else.\n",
-    hint: "OyCL/+OfOnXLD0vdqwdXll1uMHcdTj0nxId7kFjD15DS3ty3lVY9IHU07j2b4QCS8fdcclw+SKtT+i68b8C4BMAziC1dLAGNZy1n+ZMWqjlPxk74hnct/ZdbXBzG1ktFplrGJvwLMrGJkX5Waw==",
     random: true,
     createMap: () => maps.ringRoad(),
     testMaps: () => Array.from({ length: 4 }, maps.ringRoad),
@@ -143,7 +138,6 @@ const LEVEL_DATA = [
       chip.if,
     ],
     starter: "// Tæl pakkerne på vejen.\n",
-    hint: "HXolGuGF/CXNvFlu71O/vK4EePbnEZMYQiQxV9pGRKdowcfslTUPMvCw1WZkssoXLg5wBaZEfyaDc94igSPxl0qQZjJe/97w1SsKuaDOLugRuMUy",
     random: true,
     createMap: () => maps.packageRoad(),
     testMaps: () => Array.from({ length: 4 }, maps.packageRoad),
@@ -174,7 +168,6 @@ const LEVEL_DATA = [
       ["case", 'case "": break;'],
     ],
     starter: "// Betal hver bom i den rigtige valuta.\n",
-    hint: "QT3QKAKPQk60BuLXWpOJsaVWS35qvYLEyCFLqC3j98Fk1jmH0rN1Y9I3QdebUVhk7w0BnF3J93GvgLVCrlXkc5Az6Ie2j3dT1dKrVaEQFUJqWo3bokczXfgTuQ2kjZI0KFRN79X+Ns4Q+24x7WIzqo7WuwvMrccfXVXpNDf3ZG1L1sseToMIHcRL6TE/ZmVkOBE811By0jSDEhJULYjVKFyKMxc6",
     random: true,
     createMap: () => maps.tollRoad(shuffle(maps.TOLL_COUNTRIES)),
     testMaps: () =>
@@ -208,7 +201,6 @@ const LEVEL_DATA = [
       chip.if,
     ],
     starter: "// Brug && og ! i en if.\n",
-    hint: "1YRW+XLZAAKq1iuhUSjlgbIQUN4SKWxtSsEIOQYrERE0OQYyXlVBXLF8LWe7NH9je/y6jN3j87pb6TMOO44SYRaz2Uu/",
     random: true,
     createMap: () => {
       const [countries, carrying] = pick(maps.GDPR_ROUTES);
@@ -221,5 +213,3 @@ const LEVEL_DATA = [
 export const LEVELS = Object.freeze(LEVEL_DATA.map((level, i) => Object.freeze({ id: i + 1, ...level })));
 
 export const LEVEL_COUNT = LEVELS.length;
-
-export const hintSalt = (level) => `hint/${level.id}`;

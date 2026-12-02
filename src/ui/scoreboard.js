@@ -2,7 +2,6 @@ import { LEVELS, LEVEL_COUNT } from "../content/levels.js";
 import { compareStandings } from "../game/scoring.js";
 import { $, html, prefersReducedMotion, restartAnimation } from "../lib/dom.js";
 import { formatDuration, parseTime, plural, timeAgo } from "../lib/format.js";
-import { auditPlayer } from "../security/audit.js";
 import { roomStatus } from "./screens.js";
 
 const ROW_HEIGHT = 61;
@@ -10,16 +9,18 @@ const FEED_SIZE = 14;
 
 const levelAt = (number) => LEVELS[Math.min(LEVEL_COUNT - 1, Math.max(0, (number || 1) - 1))];
 
-/** Ranks the players whose rows pass the audit. Rows that do not are left out. */
-export function rankPlayers(players, room) {
+/**
+ * Most points first; on a tie, whoever reached their points with the least active time.
+ * Every number comes from the database, which is the only one that can write it.
+ */
+export function rankPlayers(players) {
   return Object.values(players)
-    .filter((row) => auditPlayer(row, room, LEVEL_COUNT).ok)
     .map((row) => ({
       id: row.id,
       name: row.name,
-      score: row.score ?? 0,
-      solved: row.solved ?? 0,
-      time: row.score > 0 ? (row.best?.st ?? 0) : 0,
+      score: Number(row.score) || 0,
+      solved: Number(row.solved) || 0,
+      time: row.score > 0 ? Number(row.score_time_ms) || 0 : 0,
       joined: parseTime(row.joined_at) || 0,
     }))
     .sort(compareStandings);
@@ -64,7 +65,7 @@ export class Scoreboard {
   }
 
   render({ players, events, room }) {
-    const standings = rankPlayers(players, room);
+    const standings = rankPlayers(players);
     this.el.url.textContent = location.href.split("#")[0].replace(/^https?:\/\//, "");
     this.el.sub.textContent = [
       plural(standings.length, "spiller", "spillere"),

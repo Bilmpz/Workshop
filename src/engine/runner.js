@@ -36,8 +36,17 @@ function runInSandbox(map, code) {
   });
 }
 
-/** Runs the code against every map, each in its own worker, and judges the results locally. */
+/** Runs the code against every map, each in its own worker, and returns what it asked the truck to do. */
+export const runTraces = (code, maps) => Promise.all(maps.map((map) => runInSandbox(map, code)));
+
+/** Runs the code against every map and judges the results locally. */
 export async function runProgram(code, maps) {
-  const traces = await Promise.all(maps.map((map) => runInSandbox(map, code)));
+  const traces = await runTraces(code, maps);
   return maps.map((map, i) => replay(map, traces[i]));
 }
+
+/** The part of a trace the database judges: the orders, without the student's log lines. */
+export const orders = (trace) => ({
+  status: trace?.status ?? "error",
+  actions: (Array.isArray(trace?.actions) ? trace.actions : []).filter((step) => step?.t !== "log"),
+});

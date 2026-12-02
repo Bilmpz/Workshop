@@ -1,7 +1,7 @@
 import { LEVEL_COUNT } from "../content/levels.js";
 import { formatDuration } from "../lib/format.js";
 
-const standing = (progress) => [`${progress.total} point`, formatDuration(progress.scoreTime)];
+const standing = (state) => [`${state.total} point`, formatDuration(state.scoreTime)];
 
 export function roomStatus(room) {
   if (room.ended) return "Spillet er slut";
@@ -12,7 +12,7 @@ export function roomStatus(room) {
 }
 
 /** Decides which full-screen lock, if any, the current view should show. */
-export function chooseLock({ route, room, online, session, game, isAdmin, toPanel, onImprove, onTakeOver }) {
+export function chooseLock({ route, room, online, session, game, isAdmin, toPanel, onImprove }) {
   const teacherOnPanel = isAdmin && route === "panel";
 
   if (room.paused && !teacherOnPanel) {
@@ -27,25 +27,17 @@ export function chooseLock({ route, room, online, session, game, isAdmin, toPane
   }
 
   if (route !== "spil" || !session.signedIn) return null;
-  const { progress, player } = session;
 
-  if (!session.holding) {
-    return {
-      kind: "other-tab",
-      title: "Åben i en anden fane",
-      text: "Spillet kører allerede i en anden fane eller et andet vindue.",
-      action: { label: "Spil i denne fane", run: onTakeOver },
-    };
-  }
-
-  if (!online) {
+  if (!online || !session.ready) {
     return {
       kind: "offline",
       hard: true,
-      title: "Ingen forbindelse",
-      text: "Spillet kan ikke nå serveren lige nu. Det prøver igen af sig selv.",
+      title: online ? "Henter dit spil" : "Ingen forbindelse",
+      text: online ? "Et øjeblik …" : "Spillet kan ikke nå serveren lige nu. Det prøver igen af sig selv.",
     };
   }
+
+  const { state } = session;
 
   if (room.ended) {
     return {
@@ -54,7 +46,7 @@ export function chooseLock({ route, room, online, session, game, isAdmin, toPane
       hard: true,
       title: "Spillet er slut",
       text: "Kig op på scoreboardet.",
-      meta: standing(progress),
+      meta: standing(state),
     };
   }
 
@@ -62,18 +54,17 @@ export function chooseLock({ route, room, online, session, game, isAdmin, toPane
     return {
       kind: "waiting-start",
       title: "Vent",
-      text: `Hej ${player.name}. Spillet starter, når underviseren siger til.`,
+      text: `Hej ${state.name}. Spillet starter, når underviseren siger til.`,
     };
   }
 
-  if (progress.isWaiting(room.unlocked, LEVEL_COUNT) && !game.holdsWaitingScreen) {
-    const next = progress.frontier(LEVEL_COUNT) + 1;
+  if (state.isWaiting(room.unlocked) && !game.holdsWaitingScreen) {
     return {
       kind: "waiting",
       title: "Godt klaret",
-      text: `Vent på, at bane ${next} bliver låst op. Uret står stille imens.`,
-      meta: standing(progress),
-      action: progress.solvedCount ? { label: "Forbedr dine point imens", run: onImprove } : null,
+      text: `Vent på, at bane ${state.frontier() + 1} bliver låst op. Uret står stille imens.`,
+      meta: standing(state),
+      action: state.solvedCount ? { label: "Forbedr dine point imens", run: onImprove } : null,
     };
   }
 
