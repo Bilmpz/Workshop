@@ -1,0 +1,91 @@
+body.is-locked > :not(.lock) {
+  filter: blur(14px);
+  pointer-events: none;
+  user-select: none;
+}
+
+.lock {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-lock);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding: var(--s-8) max(var(--s-6), 6vw);
+  background: var(--surface);
+  color: var(--text);
+  opacity: 1;
+  visibility: visible;
+}
+
+.lock-in {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-4);
+  max-width: 60ch;
+}
+
+.lock .ring {
+  width: clamp(48px, 6vw, 88px);
+  height: auto;
+}
+
+.lock h1 {
+  font-size: var(--fs-lock);
+  font-weight: var(--w-bold);
+  line-height: 0.88;
+  letter-spacing: -0.04em;
+}
+
+.lock p {
+  margin: 0;
+  color: var(--text-2);
+  font: var(--w-semi) var(--fs-lg) / 1.25 var(--font-ui);
+}
+
+.lock .meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-6);
+  font: var(--w-semi) var(--fs-md) var(--font-mono);
+}
+
+.lock .warning {
+  color: var(--bad);
+  font: var(--w-semi) var(--fs-sm) var(--font-ui);
+  letter-spacing: var(--track-caps);
+  text-transform: uppercase;
+}
+
+.lock[data-tone="accent"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.lock[data-tone="accent"] .ring {
+  fill: var(--on-accent);
+}
+
+.lock[data-tone="accent"] p,
+.lock[data-tone="accent"] .warning {
+  color: var(--on-accent);
+}
+
+.lock[data-kind="paused"] h1 {
+  font-size: var(--fs-pause);
+  line-height: 0.85;
+}
+
+.lock[data-kind="paused"] p {
+  font: var(--w-semi) var(--fs-board) / 1 var(--font-ui);
+  letter-spacing: var(--track-caps);
+  text-transform: uppercase;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lock[data-kind="paused"] p {
+    animation: none;
+  }
+}
