@@ -1,0 +1,139 @@
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.nav {
+  position: sticky;
+  top: env(safe-area-inset-top, 0px);
+  z-index: var(--z-nav);
+  display: flex;
+  align-items: stretch;
+  gap: var(--s-5);
+  height: var(--h-lg);
+  background: var(--surface);
+  border-bottom: var(--bw) solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--fs-base);
+  font-weight: var(--w-bold);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.brand .ring {
+  width: var(--mark-sm);
+  height: var(--mark-sm);
+}
+
+.brand b {
+  color: var(--accent);
+}
+
+.tabs {
+  display: flex;
+}
+
+.tabs button {
+  padding: var(--bw-mark) var(--s-3) 0;
+  border: 0;
+  border-bottom: var(--bw-mark) solid transparent;
+  background: none;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--w-medium);
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: var(--w-semi);
+}
+
+.me {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  margin-left: auto;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+.me b {
+  font-weight: var(--w-semi);
+}
+
+.me .pts,
+.me .clock {
+  padding-left: var(--s-3);
+  border-left: var(--bw) solid var(--line);
+  color: var(--text);
+  font-weight: var(--w-semi);
+}
+
+.me .clock {
+  min-width: 7ch;
+  font-family: var(--font-mono);
+}
+
+.me .clock[data-running="false"] {
+  color: var(--text-3);
+}
+
+.views {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.ph {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: var(--h-bar);
+  padding: 0 var(--s-4);
+  border-bottom: var(--bw) solid var(--line);
+}
+
+.ph .row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.ph h2 {
+  font-size: var(--fs-base);
+  font-weight: var(--w-semi);
+}
+
+.ph h2 .arr {
+  margin: 0 0.3em;
+  color: var(--text-3);
+}

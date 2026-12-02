@@ -1,0 +1,16 @@
+{
+  "name": "route-eu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ROUTE//EU – et programmeringsspil til workshops, hvor eleverne skriver kode, der kører en lastbil gennem Europa.",
+  "type": "module",
+  "scripts": {
+    "start": "npx --yes serve --listen 8080 .",
+    "test": "node --test",
+    "format": "npx --yes prettier --write .",
+    "hint": "node tools/hint.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

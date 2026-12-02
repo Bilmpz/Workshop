@@ -1,0 +1,119 @@
+:root {
+  /* Surfaces */
+  --bg: #f3f3f0;
+  --surface: #ffffff;
+  --surface-2: #ebebe7;
+  --line: #e0e0db;
+  --line-strong: #c4c4be;
+
+  /* Text */
+  --text: #17181b;
+  --text-2: #4b4d53;
+  --text-3: #6e7076;
+
+  /* Accent */
+  --accent: #1f45c9;
+  --accent-hover: #1838a8;
+  --accent-wash: rgba(31, 69, 201, 0.14);
+  --on-accent: #ffffff;
+
+  /* Signals */
+  --ok: var(--accent);
+  --warn: #b45309;
+  --bad: #c2261c;
+  --bad-wash: #fbedec;
+  --scrim: rgba(243, 243, 240, 0.82);
+
+  /* Code */
+  --code-bg: #fcfcfa;
+  --code-kw: var(--accent);
+  --code-fn: var(--text);
+  --code-str: #1e6b45;
+  --code-num: #9a4a0a;
+  --code-com: #7a7c82;
+  --code-gutter: #a2a4a9;
+
+  /* Map (read by the canvas renderer) */
+  --map-bg: var(--bg);
+  --map-hue: 40;
+  --map-land-s: 16;
+  --map-land-l: 90;
+  --map-road: #3a3c42;
+  --map-edge: rgba(255, 255, 255, 0.45);
+  --map-border: rgba(31, 69, 201, 0.5);
+  --map-hatch: rgba(194, 38, 28, 0.22);
+  --map-dot: rgba(23, 24, 27, 0.07);
+  --map-label: rgba(23, 24, 27, 0.6);
+  --map-trail: rgba(255, 255, 255, 0.6);
+  --map-package: #c98a3e;
+  --map-strap: rgba(23, 24, 27, 0.35);
+  --map-post: #3a3c42;
+  --map-boom: #ffffff;
+  --map-goal-mark: #ffffff;
+  --map-city-bg: #17181b;
+  --map-city-fg: #ffffff;
+  --map-light: rgba(255, 240, 190, 0.1);
+  --map-wheel: #17181b;
+  --map-cab: #ffffff;
+  --map-window: #17181b;
+  --map-stripe: #ffffff;
+  --map-data: var(--warn);
+  --map-flash: 194, 38, 28;
+
+  /* Type */
+  --font-ui: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 15px;
+  --fs-md: 18px;
+  --fs-lg: 24px;
+  --fs-xl: 32px;
+  --fs-2xl: 48px;
+  --fs-code: 14px;
+  --fs-display: clamp(56px, 8vw, 120px);
+  --fs-pause: clamp(72px, 14vw, 220px);
+  --fs-lock: clamp(48px, 8vw, 128px);
+  --fs-board: clamp(40px, 5vw, 72px);
+  --fs-board-name: clamp(18px, 1.9vw, 24px);
+  --fs-board-pts: clamp(24px, 2.4vw, 32px);
+  --fs-url: clamp(18px, 1.6vw, 24px);
+  --w-normal: 400;
+  --w-medium: 500;
+  --w-semi: 600;
+  --w-bold: 700;
+  --track-tight: -0.025em;
+  --track-caps: 0.05em;
+
+  /* Spacing */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 64px;
+
+  /* Shape */
+  --r: 2px;
+  --bw: 1px;
+  --bw-mark: 2px;
+  --h-sm: 28px;
+  --h-md: 36px;
+  --h-lg: 48px;
+  --h-touch: 44px;
+  --h-bar: 40px;
+  --h-row: 60px;
+  --mark-sm: 20px;
+  --mark-lg: 40px;
+  --shadow-float: 0 8px 24px rgba(23, 24, 27, 0.14);
+
+  /* Layers */
+  --z-nav: 20;
+  --z-safe-area: 30;
+  --z-lock: 1000;
+  --z-boot-error: 1100;
+
+  color-scheme: light;
+}
