@@ -1,18 +1,19 @@
 import { COUNTRIES } from "../content/countries.js";
-import { LEVELS, LEVEL_COUNT, hintSalt } from "../content/levels.js";
-import { runProgram } from "../engine/runner.js";
+import { LEVELS, LEVEL_COUNT } from "../content/levels.js";
+import { replay } from "../engine/replay.js";
+import { orders, runTraces } from "../engine/runner.js";
 import { $, html, prefersReducedMotion, raw } from "../lib/dom.js";
 import { sounds } from "../lib/sound.js";
-import { unlock as revealHint } from "../security/vault.js";
 import { CodeEditor } from "./editor.js";
 import { codeify, highlight } from "./highlight.js";
 import { MapView } from "./map-view.js";
-import { countLines, HINT_PENALTY, levelScore, MAX_LEVEL_SCORE } from "./scoring.js";
+import { HINT_PENALTY, MAX_LEVEL_SCORE } from "./scoring.js";
 
 const SPEEDS = [1, 2, 4];
 const SKIP_AFTER_ATTEMPTS = 4;
 const CELEBRATION_MS = 6000;
 const STATUS_LABEL = { crash: "Crash", stopped: "Ikke i mål", error: "Fejl" };
+const REJECTED = "Serveren kunne ikke godkende kørslen. Kør koden igen.";
 
 /** The game tab: level list, briefing, map, log and editor for the signed-in player. */
 export class GameView {
@@ -71,7 +72,7 @@ export class GameView {
   }
 
   get progress() {
-    return this.session.progress;
+    return this.session.state;
   }
 
   get level() {
@@ -123,16 +124,23 @@ export class GameView {
       if (button && !this.busy) this.open(Number(button.dataset.level));
     });
     el.notice.addEventListener("click", (event) => {
-      if (event.target.closest("[data-goto]")) this.open(this.progress.frontier(LEVEL_COUNT));
+      if (event.target.closest("[data-goto]")) this.open(this.progress.frontier());
     });
   }
 
   /** Called when the game tab is shown. */
   enter() {
-    if (!this.session.signedIn || !this.session.holding) return;
+    if (!this.session.ready) return;
     this.mapView.layout();
     if (!this.map) this.openBest();
     else this.refresh();
+  }
+
+  /** The player's row changed in the database. */
+  sync() {
+    if (!this.session.ready) return;
+    if (!this.map) this.openBest();
+    else if (!this.busy) this.refresh();
   }
 
   reset() {
@@ -145,8 +153,8 @@ export class GameView {
   openBest() {
     const progress = this.progress;
     const { unlocked } = this.getRoom();
-    if (progress.canOpen(progress.level, unlocked)) return this.open(progress.level);
-    const frontier = progress.frontier(LEVEL_COUNT);
+    if (progress.canOpen(progress.lastLevel, unlocked)) return this.open(progress.lastLevel);
+    const frontier = progress.frontier();
     if (progress.canOpen(frontier, unlocked)) return this.open(frontier);
     return false;
   }
@@ -155,17 +163,13 @@ export class GameView {
     const progress = this.progress;
     if (!progress || this.busy || !progress.canOpen(index, this.getRoom().unlocked)) return false;
     this.index = index;
-    if (index === progress.frontier(LEVEL_COUNT)) this.improving = false;
+    if (index === progress.frontier()) this.improving = false;
     this.endCelebration();
-    progress.level = index;
-    progress.started[index] ??= Date.now();
-    this.session.touch();
-    this.session.save();
 
     const level = LEVELS[index];
     this.map = level.createMap();
     this.mapView.setMap(this.map);
-    this.editor.load(progress.codes[index] ?? level.starter, level.par);
+    this.editor.load(this.session.code(index) ?? level.starter, level.par);
     this.hideWin();
     this.setStatus("idle", "Klar");
     this.el.mapTitle.innerHTML = String(
@@ -177,7 +181,6 @@ export class GameView {
       this.print("info", "Ruten ændrer sig, hver gang du kører. Din kode bliver testet på flere ruter.");
     }
     this.render();
-    this.session.sync();
     this.onChange?.();
     return true;
   }
@@ -213,7 +216,7 @@ export class GameView {
           ${raw(open ? "" : "disabled")}
         >
           <span class="n">${level.id}</span><span>${level.title}</span>
-          ${solved ? html`<span class="p">${progress.best[i]}</span>` : ""}
+          ${solved ? html`<span class="p">${progress.bestOf(i)}</span>` : ""}
         </button>`;
       })}`,
     );
@@ -222,7 +225,14 @@ export class GameView {
 
   renderTicket() {
     const level = this.level;
-    const hinted = Boolean(this.progress.hints[this.index]);
+    const index = this.index;
+    const hinted = this.progress.isHinted(index);
+    const hintText = hinted ? this.session.knownHint(index) : null;
+    if (hinted && hintText == null) {
+      this.session.hint(index).then((result) => {
+        if (result.data != null && this.index === index) this.renderTicket();
+      });
+    }
     const table = level.currencyTable
       ? html`<table class="cur">
           <tbody>
@@ -239,7 +249,7 @@ export class GameView {
     const hint = hinted
       ? html`<div class="hintbox">
           <p class="lbl is-accent">Hint</p>
-          <pre>${raw(highlight(revealHint(level.hint, hintSalt(level))))}</pre>
+          <pre>${hintText == null ? "Henter hint …" : raw(highlight(hintText))}</pre>
         </div>`
       : "";
 
@@ -282,7 +292,7 @@ export class GameView {
     const progress = this.progress;
     if (!progress) return;
     const { unlocked } = this.getRoom();
-    const frontier = progress.frontier(LEVEL_COUNT);
+    const frontier = progress.frontier();
     const { notice } = this.el;
     if (frontier < LEVEL_COUNT && progress.canOpen(frontier, unlocked) && this.index !== frontier) {
       notice.innerHTML = String(
@@ -290,7 +300,7 @@ export class GameView {
           ><button type="button" class="btn sm" data-goto>Gå til bane ${frontier + 1}</button>`,
       );
       notice.hidden = false;
-    } else if (this.improving && progress.isWaiting(unlocked, LEVEL_COUNT)) {
+    } else if (this.improving && progress.isWaiting(unlocked)) {
       notice.innerHTML = String(
         html`<span>Bane ${frontier + 1} er ikke låst op endnu. Du kan forbedre dine point imens.</span>`,
       );
@@ -303,7 +313,7 @@ export class GameView {
   renderControls() {
     const progress = this.progress;
     if (!progress) return;
-    const hinted = Boolean(progress.hints[this.index]);
+    const hinted = progress.isHinted(this.index);
     const { el } = this;
     el.run.disabled = this.busy;
     el.reset.disabled = this.busy;
@@ -312,7 +322,7 @@ export class GameView {
     el.skip.disabled = this.busy;
     el.skip.hidden = !(
       !progress.isPassed(this.index) &&
-      (progress.attempts[this.index] ?? 0) >= SKIP_AFTER_ATTEMPTS &&
+      progress.triesOf(this.index) >= SKIP_AFTER_ATTEMPTS &&
       this.index < LEVEL_COUNT - 1
     );
     for (const button of el.levels.querySelectorAll("button")) {
@@ -321,9 +331,7 @@ export class GameView {
   }
 
   rememberCode(code) {
-    if (!this.progress) return;
-    this.progress.codes[this.index] = code;
-    this.session.save();
+    if (this.progress) this.session.saveCode(this.index, code);
   }
 
   setBusy(busy) {
@@ -370,10 +378,20 @@ export class GameView {
     this.editor.setReadOnly(frozen);
   }
 
+  stopRun(kind, message) {
+    this.setBusy(false);
+    this.setStatus("idle", "Klar");
+    if (message) this.print(kind, message);
+    this.onChange?.();
+  }
+
+  /**
+   * The database picks the maps, the browser runs the code on them, and the database replays
+   * the orders and decides the result. The local replay is only used to animate it.
+   */
   async run() {
-    if (this.busy || this.isHardLocked() || !this.progress || !this.map) return;
+    if (this.busy || this.isHardLocked() || !this.session.ready || !this.map) return;
     const index = this.index;
-    const level = LEVELS[index];
 
     this.setBusy(true);
     this.endCelebration();
@@ -383,68 +401,43 @@ export class GameView {
     this.setStatus("run", "Kører");
     sounds.run();
 
-    const check = await this.session.confirmCanRun(index);
-    if (!check.ok || !this.session.signedIn) {
-      this.setBusy(false);
-      this.setStatus("idle", "Klar");
-      if (check.message) this.print("bad", check.message);
+    const ticket = await this.session.ticket(index);
+    if (!ticket.data) {
+      this.stopRun("bad", ticket.gone ? "" : ticket.message);
       return;
     }
 
-    if (level.random) {
-      this.map = level.createMap();
-      this.mapView.setMap(this.map);
-    } else {
-      this.mapView.reset();
-    }
+    const { maps } = ticket.data;
+    const sameMap = JSON.stringify(maps[0]) === JSON.stringify(this.map);
+    this.map = maps[0];
+    if (sameMap) this.mapView.reset();
+    else this.mapView.setMap(this.map);
 
     const code = this.editor.value;
-    const results = await runProgram(code, [this.map, ...level.testMaps()]);
-    const outcome = this.judge(index, code, results);
-    this.record(index, outcome);
+    const traces = await runTraces(code, maps);
+    const results = maps.map((map, i) => replay(map, traces[i]));
+    const verdict = await this.session.submit(ticket.data.ticket, code, traces.map(orders));
+    if (!verdict.data) {
+      this.stopRun("bad", verdict.gone ? "" : `${verdict.message} Resultatet blev ikke gemt.`);
+      return;
+    }
+
+    const outcome = this.judge(results, verdict.data);
+    this.onChange?.();
     this.mapView.play(results[0].actions, () => this.present(index, outcome));
   }
 
-  judge(index, code, results) {
-    const level = LEVELS[index];
-    const [primary, ...others] = results;
-    if (primary.status !== "goal") return { kind: "failed", status: primary.status, msg: primary.msg };
-    const failures = others.filter((result) => result.status !== "goal");
-    if (failures.length) return { kind: "unstable", failures, tested: others.length };
-    const lines = countLines(code);
-    const hinted = Boolean(this.progress.hints[index]);
-    return {
-      kind: "solved",
-      score: levelScore({ lines, par: level.par, hinted }),
-      lines,
-      hinted,
-      tested: results.length,
-    };
-  }
-
-  /** Scores are recorded the moment the run is verified, not after the animation. */
-  record(index, outcome) {
-    const { session, progress } = this;
-    session.touch();
-    if (outcome.kind === "solved") {
-      const { previous, improved } = progress.recordSolve(index, outcome.score);
-      outcome.previous = previous;
-      outcome.improved = improved;
-      session.lastResult = "goal";
-      if (previous == null) {
-        session.sendEvent("solve", { level: index + 1, points: outcome.score });
-        if (progress.solvedCount === LEVEL_COUNT) session.sendEvent("finish");
-      } else if (improved) {
-        session.sendEvent("improve", { level: index + 1, points: outcome.score - previous });
-      }
-    } else {
-      progress.recordFailure(index);
-      session.lastResult = outcome.kind === "unstable" ? "ustabil" : outcome.status;
+  /** Combines the database's verdict with the local replay's explanations. */
+  judge(results, { results: statuses, outcome }) {
+    const [primary] = results;
+    if (outcome.kind === "solved") return { ...outcome, tested: results.length };
+    if (outcome.kind === "unstable") {
+      const failures = results.filter((_, i) => i > 0 && statuses[i] !== "goal");
+      return { kind: "unstable", failures, tested: results.length - 1 };
     }
-    session.save();
-    session.updateClock();
-    session.sync();
-    this.onChange?.();
+    const status = statuses[0] ?? "error";
+    const agrees = primary.status === status;
+    return { kind: "failed", status, msg: agrees ? primary.msg : REJECTED };
   }
 
   present(index, outcome) {
@@ -459,7 +452,8 @@ export class GameView {
         "ok",
         `Leveret: ${this.map.cities.start} → ${this.map.cities.goal}. ${score} point (${lines} linjer, par ${level.par}${hinted ? ", hint brugt" : ""}).`,
       );
-      if (level.random) this.print("info", `Testet på ${outcome.tested} forskellige ruter. Alle gik godt.`);
+      if (outcome.tested > 1)
+        this.print("info", `Testet på ${outcome.tested} forskellige ruter. Alle gik godt.`);
       this.el.winScore.innerHTML = `${score}<small>point</small>`;
       this.el.winDetail.textContent = [
         `${lines} linjer · par ${level.par}`,
@@ -483,7 +477,7 @@ export class GameView {
         "warn",
         `Det virkede på den her rute. Men vejen ændrer sig, og koden fejlede på ${outcome.failures.length} af ${outcome.tested} andre ruter:`,
       );
-      this.print("bad", outcome.failures[0].msg || "Lastbilen nåede ikke frem.");
+      this.print("bad", outcome.failures[0]?.msg || "Lastbilen nåede ikke frem.");
     } else {
       this.setStatus("bad", STATUS_LABEL[outcome.status] ?? "Fejl");
       this.print(outcome.status === "stopped" ? "warn" : "bad", outcome.msg);
@@ -508,7 +502,7 @@ export class GameView {
       return;
     }
     next.textContent = "Videre";
-    if (progress.isWaiting(unlocked, LEVEL_COUNT) && !this.improving) {
+    if (progress.isWaiting(unlocked) && !this.improving) {
       this.celebrating = true;
       clearTimeout(this.celebrationTimer);
       this.celebrationTimer = setTimeout(() => this.endCelebration(), CELEBRATION_MS);
@@ -540,13 +534,17 @@ export class GameView {
     this.onChange?.();
   }
 
-  showHint() {
-    const progress = this.progress;
-    if (this.busy || progress.hints[this.index]) return;
-    progress.hints[this.index] = true;
-    this.session.touch();
-    this.session.save();
-    this.session.sync();
+  async showHint() {
+    const index = this.index;
+    if (this.busy || this.progress.isHinted(index)) return;
+    this.setBusy(true);
+    const result = await this.session.hint(index);
+    this.setBusy(false);
+    if (result.data == null) {
+      if (!result.gone) this.print("bad", result.message);
+      return;
+    }
+    if (this.index !== index) return;
     this.renderTicket();
     this.renderControls();
     this.el.ticket
@@ -555,16 +553,18 @@ export class GameView {
     this.print("warn", `Hint vist. Banen giver nu højst ${MAX_LEVEL_SCORE - HINT_PENALTY} point.`);
   }
 
-  skip() {
-    const progress = this.progress;
-    if (this.busy || progress.isPassed(this.index)) return;
-    progress.skipped[this.index] = true;
-    this.session.touch();
-    this.session.save();
-    this.session.updateClock();
-    this.session.sync();
-    this.print("info", `Bane ${this.index + 1} er sprunget over. Du kan altid komme tilbage.`);
-    if (!this.open(this.index + 1)) {
+  async skip() {
+    const index = this.index;
+    if (this.busy || this.progress.isPassed(index)) return;
+    this.setBusy(true);
+    const result = await this.session.skip(index);
+    this.setBusy(false);
+    if (!result.data) {
+      if (!result.gone) this.print("bad", result.message);
+      return;
+    }
+    this.print("info", `Bane ${index + 1} er sprunget over. Du kan altid komme tilbage.`);
+    if (!this.open(index + 1)) {
       this.refresh();
       this.onChange?.();
     }
@@ -572,14 +572,14 @@ export class GameView {
 
   /** Room changed: open newly unlocked work for players who were waiting for it. */
   onRoomChange() {
-    if (!this.session.signedIn || !this.session.holding) return;
+    if (!this.session.ready) return;
     if (!this.map) {
       this.openBest();
       return;
     }
     const progress = this.progress;
     const { unlocked } = this.getRoom();
-    const frontier = progress.frontier(LEVEL_COUNT);
+    const frontier = progress.frontier();
     const waitingOnPassedLevel = this.index < frontier;
     if (!this.busy && !this.improving && waitingOnPassedLevel && progress.canOpen(frontier, unlocked)) {
       this.hideWin();

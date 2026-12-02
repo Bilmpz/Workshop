@@ -1,32 +1,31 @@
 import { config } from "../config.js";
 import { LEVELS, LEVEL_COUNT } from "../content/levels.js";
+import { PlayerState } from "../game/player-state.js";
 import { $, html, raw } from "../lib/dom.js";
 import { clockTime, formatDuration, minutesSince, parseTime, timeAgo } from "../lib/format.js";
-import { sessionStore } from "../lib/storage.js";
-import { isRoomActive } from "../net/room.js";
-import { auditPlayer } from "../security/audit.js";
+import { localStore } from "../lib/storage.js";
+import { BackendError } from "../net/backend.js";
 import { roomStatus } from "./screens.js";
 
-const PIN_KEY = "route-eu.v1.pin";
+const ADMIN_KEY = "route-eu.v2.admin";
 const CONFIRM_MS = 4000;
-const STATUS_ORDER = { flagged: 0, stuck: 1, playing: 2, waiting: 3, inactive: 4, done: 5 };
+const STATUS_ORDER = { stuck: 0, playing: 1, waiting: 2, inactive: 3, done: 4 };
+
+const PROBLEMS = {
+  forbidden: "Forkert PIN-kode. Prøv igen.",
+  locked: "For mange forkerte PIN-koder fra dette netværk. Vent 10 minutter.",
+  network: "Kunne ikke kontakte databasen. Prøv igen.",
+  ended: "Spillet er afsluttet. Genoptag det først.",
+  all_open: "Alle baner er allerede åbne.",
+};
 
 const levelAt = (number) => LEVELS[Math.min(LEVEL_COUNT - 1, Math.max(0, (number || 1) - 1))];
 
-function frontierOf(row) {
-  const best = row.best ?? {};
-  const passed = new Set([...Object.keys(best.lv ?? {}).map(Number), ...(best.sk ?? [])]);
-  let level = 1;
-  while (passed.has(level)) level += 1;
-  return level;
-}
-
-function statusOf(row, audit, room, now) {
-  if (!audit.ok) return ["flagged", "Tjek point"];
-  const frontier = frontierOf(row);
-  if (frontier > LEVEL_COUNT) return ["done", "Færdig"];
+function statusOf(row, state, room, now) {
+  const frontier = state.frontier();
+  if (frontier >= LEVEL_COUNT) return ["done", "Færdig"];
   if (!room.unlocked) return ["waiting", "Klar"];
-  if (frontier > room.unlocked) return ["waiting", "Venter"];
+  if (frontier >= room.unlocked) return ["waiting", "Venter"];
   const sinceActive = (now - parseTime(row.updated_at)) / 60000;
   const onLevel = (now - parseTime(row.level_started_at ?? row.updated_at)) / 60000;
   if ((row.attempts ?? 0) >= 6 || onLevel > 6) return ["stuck", "Sidder fast"];
@@ -34,16 +33,24 @@ function statusOf(row, audit, room, now) {
   return ["playing", "I gang"];
 }
 
+function flagsOf(row) {
+  const f = row.flags ?? {};
+  const flags = [];
+  if (f.lock) flags.push({ text: `Prøvede at omgå pausen ×${f.lock}`, level: "bad" });
+  if (f.away)
+    flags.push({ text: `Forlod spillet ×${f.away} (${formatDuration(f.awayMs ?? 0)})`, level: "warn" });
+  return flags;
+}
+
 /** Teacher panel: PIN gate, game controls and the live list of players. */
 export class Panel {
-  constructor({ store, onChange }) {
-    this.store = store;
+  constructor({ backend, onChange }) {
+    this.backend = backend;
     this.onChange = onChange;
-    this.verified = false;
+    this.token = null;
     this.confirming = null;
     this.confirmTimer = null;
     this.working = false;
-    this.seenTimes = new Map();
     this.el = {
       gate: $("#gate"),
       body: $("#panel-body"),
@@ -67,53 +74,48 @@ export class Panel {
       clear: $("#clear-round"),
     };
     this.bind();
-    const saved = sessionStore.get(PIN_KEY, "");
-    if (saved) this.verify(saved, { silent: true });
+    this.resume();
   }
 
   get isAdmin() {
-    return this.verified;
+    return Boolean(this.token);
   }
 
   bind() {
-    const { el, store } = this;
+    const { el, backend } = this;
     el.pinForm.addEventListener("submit", (event) => {
       event.preventDefault();
       const pin = el.pin.value.trim();
-      if (pin) this.verify(pin);
+      if (pin) this.signIn(pin);
     });
-    $("#lock-panel").addEventListener("click", () => this.lock());
+    $("#lock-panel").addEventListener("click", () => this.signOut());
 
     el.unlock.addEventListener("click", () => {
-      const { unlocked } = store.state.room;
+      const { unlocked } = backend.state.room;
       if (unlocked >= LEVEL_COUNT) return;
       const level = unlocked + 1;
-      this.act(
-        () => store.unlockLevel(level),
-        level === 1 ? "Spillet er startet. Bane 1 er åben." : `Bane ${level} er låst op.`,
-      );
+      this.act("unlock", level === 1 ? "Spillet er startet. Bane 1 er åben." : `Bane ${level} er låst op.`);
     });
     el.pause.addEventListener("click", () => {
-      const { paused } = store.state.room;
-      this.act(() => store.setPaused(!paused));
+      this.act(backend.state.room.paused ? "resume" : "pause");
     });
     el.end.addEventListener("click", () => {
-      const { ended } = store.state.room;
-      if (ended) {
-        this.act(() => store.setEnded(false), "Spillet er genoptaget.");
+      if (backend.state.room.ended) {
+        this.act("reopen", "Spillet er genoptaget.");
       } else if (this.confirm("end")) {
-        this.act(() => store.setEnded(true), "Spillet er afsluttet. Scoreboardet viser vinderne.");
+        this.act("end", "Spillet er afsluttet. Scoreboardet viser vinderne.");
       }
     });
     el.clear.addEventListener("click", () => {
-      if (this.confirm("clear"))
-        this.act(() => store.resetRound(), "Runden er ryddet, og banerne er låst igen.");
+      if (this.confirm("clear")) this.act("reset", "Runden er ryddet, og banerne er låst igen.");
     });
     el.players.addEventListener("click", (event) => {
       const button = event.target.closest("[data-remove]");
       if (!button) return;
       const id = button.dataset.remove;
-      if (this.confirm(`remove:${id}`)) this.act(() => store.removePlayer(id), "Spilleren er fjernet.");
+      if (this.confirm(`remove:${id}`)) {
+        this.run(() => backend.removePlayer(this.token, id), "Spilleren er fjernet.");
+      }
     });
     el.copy.addEventListener("click", async () => {
       try {
@@ -128,46 +130,51 @@ export class Panel {
     });
   }
 
-  async verify(pin, { silent = false } = {}) {
+  /** Picks up the key from an earlier sign-in today, if the database still accepts it. */
+  async resume() {
+    const saved = localStore.get(ADMIN_KEY);
+    if (!saved?.token || !(saved.expires > Date.now())) return;
+    try {
+      await this.backend.admin(saved.token, "check");
+      this.token = saved.token;
+      this.onChange();
+    } catch (error) {
+      if (error instanceof BackendError && error.code === "forbidden") localStore.remove(ADMIN_KEY);
+    }
+  }
+
+  async signIn(pin) {
     const { el } = this;
     el.pinButton.disabled = true;
-    let ok = false;
+    let result;
     try {
-      ok = await this.store.verifyPin(pin);
+      result = await this.backend.adminLogin(pin);
     } catch (error) {
-      el.pinButton.disabled = false;
-      if (!silent) this.showPinError(`Kunne ikke tjekke PIN-koden: ${error.message}`);
-      return;
+      result = { ok: false, error: error.code ?? "network" };
     }
     el.pinButton.disabled = false;
-    if (!ok) {
-      sessionStore.remove(PIN_KEY);
-      this.verified = false;
-      if (!silent) {
-        this.showPinError("Forkert PIN-kode. Prøv igen.");
-        el.pin.select();
-      }
-      this.onChange();
+    if (!result?.ok) {
+      this.showPinError(PROBLEMS[result?.error] ?? PROBLEMS.network);
+      el.pin.select();
       return;
     }
-    sessionStore.set(PIN_KEY, pin);
-    this.store.useAdminPin(pin);
-    this.verified = true;
+    localStore.set(ADMIN_KEY, { token: result.token, expires: result.expires });
+    this.token = result.token;
     el.pin.value = "";
     el.pinError.hidden = true;
+    this.onChange();
+  }
+
+  signOut() {
+    if (this.token) this.backend.admin(this.token, "logout").catch(() => {});
+    localStore.remove(ADMIN_KEY);
+    this.token = null;
     this.onChange();
   }
 
   showPinError(text) {
     this.el.pinError.textContent = text;
     this.el.pinError.hidden = false;
-  }
-
-  lock() {
-    sessionStore.remove(PIN_KEY);
-    this.store.useAdminPin("");
-    this.verified = false;
-    this.onChange();
   }
 
   confirm(key) {
@@ -186,46 +193,48 @@ export class Panel {
     return false;
   }
 
-  async act(action, success = "") {
-    if (this.working) return;
+  act(action, success = "") {
+    return this.run(() => this.backend.admin(this.token, action), success);
+  }
+
+  async run(work, success) {
+    if (this.working || !this.token) return;
     this.working = true;
     this.onChange();
     try {
-      await action();
+      await work();
       this.el.message.textContent = success;
     } catch (error) {
-      this.el.message.textContent = error.message || String(error);
+      if (error instanceof BackendError && error.code === "forbidden") {
+        this.signOut();
+        this.showPinError("Din underviser-adgang er udløbet. Log ind igen.");
+      } else {
+        this.el.message.textContent = PROBLEMS[error.code] ?? error.message ?? String(error);
+      }
     }
     this.working = false;
     this.onChange();
   }
 
-  liveTime(row, room, now) {
-    const timer = row.best?.t ?? {};
-    const ms = Number(timer.ms) || 0;
-    const seen = this.seenTimes.get(row.id);
-    if (!seen || seen.ms !== ms) this.seenTimes.set(row.id, { ms, at: now });
-    const since = this.seenTimes.get(row.id).at;
-    return ms + (timer.run && isRoomActive(room) ? Math.max(0, now - since) : 0);
-  }
-
   render({ room, players }) {
     const { el } = this;
-    el.gate.hidden = this.verified;
-    el.body.hidden = !this.verified;
-    if (!this.verified) return;
+    el.gate.hidden = this.isAdmin;
+    el.body.hidden = !this.isAdmin;
+    if (!this.isAdmin) return;
 
-    const now = Date.now();
+    const now = this.backend.now();
     const rows = Object.values(players).map((row) => {
-      const audit = auditPlayer(row, room, LEVEL_COUNT);
-      return { row, audit, status: statusOf(row, audit, room, now), time: this.liveTime(row, room, now) };
+      const state = new PlayerState(row, LEVEL_COUNT);
+      return {
+        row,
+        state,
+        status: statusOf(row, state, room, now),
+        flags: flagsOf(row),
+        time: state.clockAt(now),
+      };
     });
 
-    el.mode.textContent = `${config.version} · ${
-      this.store.mode === "local"
-        ? "Lokal tilstand: data deles kun mellem faner i denne browser."
-        : "Live via Supabase. Alt opdateres med det samme."
-    }`;
+    el.mode.textContent = `${config.version} · Live via Supabase. Point, tid og baner afgøres af databasen.`;
     this.renderControl(room, rows);
     this.renderStrip(room, rows);
     this.renderStats(rows);
@@ -268,8 +277,7 @@ export class Panel {
   }
 
   renderStrip(room, rows) {
-    const solvedBy = (number) =>
-      rows.filter(({ row, audit }) => audit.ok && row.best?.lv?.[number] != null).length;
+    const solvedBy = (number) => rows.filter(({ state }) => state.isSolved(number - 1)).length;
     this.el.strip.style.setProperty("--levels", LEVEL_COUNT);
     this.el.strip.innerHTML = String(
       html`${LEVELS.map((level) => {
@@ -284,7 +292,7 @@ export class Panel {
 
   renderStats(rows) {
     const count = (state) => rows.filter(({ status }) => status[0] === state).length;
-    const flagged = rows.filter(({ audit }) => !audit.ok || audit.flags.length).length;
+    const flagged = rows.filter(({ flags }) => flags.length).length;
     const stats = [
       ["Spillere", rows.length, ""],
       ["I gang", count("playing"), ""],
@@ -314,10 +322,9 @@ export class Panel {
       );
     this.el.empty.hidden = sorted.length > 0;
     this.el.players.innerHTML = String(
-      html`${sorted.map(({ row, audit, status, time }) => {
+      html`${sorted.map(({ row, flags: marks, status, time }) => {
         const level = levelAt(row.level);
         const confirming = this.confirming === `remove:${row.id}`;
-        const marks = [...audit.problems.map((text) => ({ text, level: "bad" })), ...audit.flags];
         return html`<tr data-s="${status[0]}">
           <td class="nm">${row.name}</td>
           <td>${row.level ?? 1} · ${level.title}</td>

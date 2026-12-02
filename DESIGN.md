@@ -9,9 +9,9 @@ På en computer (fra 1000 px bredde, uanset højde) passer alt på én skærm ud
 Fanen hedder **Oliver & Idas oplæg** på alle sider (`<title>` i `index.html`). Faviconet er et accentblåt felt med 12 stjerner og ligger i `assets/favicon.svg`.
 
 ## Låseskærme
-Pause, slut, vent og "åben i en anden fane" bruger samme opbygning som PAUSE: stjernering, stor overskrift og én linje tekst nederst til venstre.
+Pause, slut og vent bruger samme opbygning som PAUSE: stjernering, stor overskrift og én linje tekst nederst til venstre.
 - **Accentflade:** pause og slut. Det er de øjeblikke, hvor hele klassen skal kigge op.
-- **Neutral flade:** vent på start, vent på næste bane, anden fane og ingen forbindelse.
+- **Neutral flade:** vent på start, vent på næste bane, henter spillet og ingen forbindelse.
 - Kun pausens "Kig op" pulserer.
 
 ## Regler

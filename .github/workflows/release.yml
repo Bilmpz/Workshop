@@ -1,0 +1,115 @@
+name: Udgiv
+
+# Lægger nye migrationer i Supabase og udgiver en ventende release/*-pull request, så snart
+# hemmeligheden SUPABASE_ACCESS_TOKEN (eller SUPABASE_DB_URL) findes. Kører hver time og skifter
+# aldrig version, mens en klasse spiller. Siden selv bygges af GitHub Pages fra main.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Udgiv også selvom der er elever i gang"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  pages: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  PROJECT_REF: azgwfkevijzrvgrheqeb
+  SUPABASE_URL: https://azgwfkevijzrvgrheqeb.supabase.co
+  SUPABASE_KEY: sb_publishable_x2YSt8MfjV1FRwaOdEiUAw_cfPMoAK7
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Supabase-nøgle
+        id: secret
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -n "$SUPABASE_ACCESS_TOKEN$SUPABASE_DB_URL" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Venter på Supabase-nøgle::Tilføj SUPABASE_ACCESS_TOKEN under Settings → Secrets and variables → Actions. Derefter opdaterer databasen og siden sig selv."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secret.outputs.ok == 'true'
+        with:
+          fetch-depth: 0
+
+      - name: Find en ventende udgivelse
+        id: release
+        if: steps.secret.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=$(gh pr list --state open --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("release/"))] | sort_by(.number) | .[0].number // empty')
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          if [ -n "$pr" ]; then
+            gh pr checkout "$pr"
+            echo "Udgiver pull request #$pr"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "Intet at udgive."
+          fi
+
+      - name: Skal der ske noget?
+        id: work
+        if: steps.secret.outputs.ok == 'true'
+        run: |
+          if [ -n "${{ steps.release.outputs.pr }}" ] || [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.work.outputs.go == 'true'
+        with:
+          node-version: 22
+
+      - name: Test
+        if: steps.work.outputs.go == 'true'
+        run: |
+          if [ -f package-lock.json ]; then npm ci; fi
+          npm test
+
+      - name: Spiller en klasse lige nu?
+        id: idle
+        if: steps.work.outputs.go == 'true'
+        env:
+          FORCE: ${{ (github.event_name == 'push' && steps.release.outputs.pr == '') || (github.event_name == 'workflow_dispatch' && inputs.force) }}
+        run: node .github/scripts/idle.mjs
+
+      - name: Opdater databasen
+        if: steps.work.outputs.go == 'true' && steps.idle.outputs.idle == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: node .github/scripts/migrate.mjs
+
+      - name: Tjek det rigtige spil
+        if: steps.work.outputs.go == 'true' && steps.idle.outputs.idle == 'true'
+        run: node .github/scripts/smoke.mjs
+
+      - name: Udgiv siden
+        if: steps.work.outputs.go == 'true' && steps.idle.outputs.idle == 'true' && steps.release.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr merge "${{ steps.release.outputs.pr }}" --merge --delete-branch
+          gh api -X POST "repos/${{ github.repository }}/pages/builds" >/dev/null || echo "GitHub Pages bygger selv ved næste push."
